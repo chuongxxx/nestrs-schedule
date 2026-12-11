@@ -1,0 +1,9 @@
+//! Port map for upstream `lib/schedule.constants.ts`.
+
+pub const SCHEDULER_NAME: &str = "SCHEDULER_NAME";
+pub const SCHEDULER_TYPE: &str = "SCHEDULER_TYPE";
+
+pub const SCHEDULE_CRON_OPTIONS: &str = "SCHEDULE_CRON_OPTIONS";
+pub const SCHEDULE_INTERVAL_OPTIONS: &str = "SCHEDULE_INTERVAL_OPTIONS";
+pub const SCHEDULE_TIMEOUT_OPTIONS: &str = "SCHEDULE_TIMEOUT_OPTIONS";
+pub const SCHEDULE_MODULE_OPTIONS: &str = "SCHEDULE_MODULE_OPTIONS";
