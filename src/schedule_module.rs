@@ -78,6 +78,7 @@ pub struct ScheduleModule;
 
 use crate::{Scheduler, SchedulerRegistry, schedule_explorer::ScheduleExplorer};
 use nest_core::{
+    discovery::{DiscoveryModule, DiscoveryService},
     hooks::NativeLifecycle,
     injector::{
         instance_wrapper::{
@@ -141,10 +142,13 @@ impl ScheduleModule {
     fn native_metadata() -> ModuleMetadata {
         let mut module = ModuleMetadata::new::<Self>("ScheduleModule");
         module.global = true;
+        module.imports.push(DiscoveryModule::definition());
         let registry = Arc::new(Mutex::new(SchedulerRegistry::new()));
         let registry_token = InjectionToken::of::<Mutex<SchedulerRegistry>>();
         let scheduler_token = InjectionToken::of::<Scheduler>();
         let options = InjectionToken::named(SCHEDULE_MODULE_OPTIONS);
+        let discovery = InjectionToken::of::<DiscoveryService>();
+        let bootstrap_deps = vec![options.clone(), discovery, scheduler_token.clone()];
         module.providers = vec![
             NativeProvider::value(
                 registry_token.clone(),
@@ -189,6 +193,45 @@ impl ScheduleModule {
                 },
             )),
         ];
+        module.providers.push(
+            NativeProvider::new(ProviderRegistration::custom(
+                InjectionToken::of::<ScheduleBootstrap>(),
+                "ScheduleBootstrap",
+                CoreProvider::Factory {
+                    inject: bootstrap_deps.clone(),
+                },
+            ))
+            .with_constructor(NativeConstructor::sync(
+                bootstrap_deps
+                    .into_iter()
+                    .map(DependencySpec::required)
+                    .collect(),
+                |args| {
+                    let mut args = args.into_iter();
+                    let options =
+                        bootstrap_dependency::<ScheduleModuleOptions>(args.next().flatten())?;
+                    let discovery =
+                        bootstrap_dependency::<DiscoveryService>(args.next().flatten())?;
+                    let scheduler = bootstrap_dependency::<Scheduler>(args.next().flatten())?;
+                    Ok(Arc::new(ScheduleBootstrap {
+                        options,
+                        discovery,
+                        scheduler,
+                    }) as Instance)
+                },
+            ))
+            .with_lifecycle(NativeLifecycle {
+                onApplicationBootstrap: Some(Arc::new(|instance, _| {
+                    Box::pin(async move {
+                        let bootstrap = bootstrap_dependency::<ScheduleBootstrap>(Some(instance))?;
+                        bootstrap
+                            .scheduler
+                            .discover(&bootstrap.discovery, *bootstrap.options)
+                    })
+                })),
+                ..Default::default()
+            }),
+        );
         module.exports = vec![registry_token, scheduler_token];
         module
     }
@@ -245,4 +288,18 @@ impl ScheduleModule {
         let value = ScheduleModuleOptions::merge(options.options);
         Provider::factory(SCHEDULE_MODULE_OPTIONS, value, options.inject)
     }
+}
+
+struct ScheduleBootstrap {
+    options: Arc<ScheduleModuleOptions>,
+    discovery: Arc<DiscoveryService>,
+    scheduler: Arc<Scheduler>,
+}
+
+fn bootstrap_dependency<T: Send + Sync + 'static>(
+    value: Option<Instance>,
+) -> Result<Arc<T>, String> {
+    value
+        .and_then(|instance| instance.downcast().ok())
+        .ok_or_else(|| format!("missing schedule dependency {}", std::any::type_name::<T>()))
 }

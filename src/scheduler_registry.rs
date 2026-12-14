@@ -98,6 +98,12 @@ impl SchedulerRegistry {
             .ok_or_else(|| ScheduleError::new(NO_SCHEDULER_FOUND("Cron Job", Some(name))))
     }
 
+    pub(crate) fn getCronJobMut(&mut self, name: &str) -> ScheduleResult<&mut CronJob> {
+        self.cron_jobs
+            .get_mut(name)
+            .ok_or_else(|| ScheduleError::new(NO_SCHEDULER_FOUND("Cron Job", Some(name))))
+    }
+
     pub fn getInterval(&self, name: &str) -> ScheduleResult<&IntervalRef> {
         self.intervals
             .get(name)
