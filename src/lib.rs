@@ -19,6 +19,8 @@ pub mod schedule_explorer;
 pub mod schedule_messages;
 pub mod schedule_metadata_accessor;
 pub mod schedule_module;
+mod scheduler;
+pub use scheduler::Scheduler;
 pub mod scheduler_orchestrator;
 pub mod scheduler_registry;
 

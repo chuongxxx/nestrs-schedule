@@ -73,9 +73,126 @@ impl DynamicModule {
     }
 }
 
+#[derive(Default)]
 pub struct ScheduleModule;
 
+use crate::{Scheduler, SchedulerRegistry, schedule_explorer::ScheduleExplorer};
+use nest_core::{
+    hooks::NativeLifecycle,
+    injector::{
+        instance_wrapper::{
+            DependencySpec, InjectionToken, Instance, NativeConstructor, Provider as CoreProvider,
+        },
+        module::ProviderRegistration,
+    },
+    interfaces::module_definition_interface::{
+        AsyncModuleOptions, IntoModuleDefinition, ModuleDefinition, ModuleMetadata, NativeProvider,
+    },
+};
+use std::sync::{Arc, Mutex};
+
+impl IntoModuleDefinition for DynamicModule {
+    fn into_module_definition(self) -> Result<ModuleDefinition, String> {
+        let options = self
+            .providers
+            .iter()
+            .find(|provider| provider.provide == SCHEDULE_MODULE_OPTIONS);
+        let Some(Provider {
+            kind: ProviderKind::Value,
+            use_value: Some(options),
+            ..
+        }) = options
+        else {
+            return Err("ScheduleModule.forRootAsync requires a typed AsyncModuleOptions factory for Core imports".into());
+        };
+        let mut module = ScheduleModule::native_metadata();
+        module.providers.push(NativeProvider::value(
+            InjectionToken::named(SCHEDULE_MODULE_OPTIONS),
+            "ScheduleModuleOptions",
+            Arc::new(*options),
+        ));
+        Ok(ModuleDefinition::dynamic_module(module))
+    }
+}
+
+pub trait ScheduleRootOptions {
+    type Output;
+    fn register(self) -> Self::Output;
+}
+
+impl ScheduleRootOptions for ScheduleModuleAsyncOptions {
+    type Output = DynamicModule;
+    fn register(self) -> Self::Output {
+        ScheduleModule::legacy_for_root_async(self)
+    }
+}
+
+impl ScheduleRootOptions for AsyncModuleOptions<ScheduleModuleOptionsPatch> {
+    type Output = ModuleDefinition;
+    fn register(self) -> Self::Output {
+        ScheduleModule::native_metadata().registerAsync(
+            InjectionToken::named(SCHEDULE_MODULE_OPTIONS),
+            self.map(|patch| ScheduleModuleOptions::merge(Some(patch))),
+        )
+    }
+}
+
 impl ScheduleModule {
+    fn native_metadata() -> ModuleMetadata {
+        let mut module = ModuleMetadata::new::<Self>("ScheduleModule");
+        module.global = true;
+        let registry = Arc::new(Mutex::new(SchedulerRegistry::new()));
+        let registry_token = InjectionToken::of::<Mutex<SchedulerRegistry>>();
+        let scheduler_token = InjectionToken::of::<Scheduler>();
+        let options = InjectionToken::named(SCHEDULE_MODULE_OPTIONS);
+        module.providers = vec![
+            NativeProvider::value(
+                registry_token.clone(),
+                "SchedulerRegistry",
+                registry.clone(),
+            ),
+            NativeProvider::value(
+                scheduler_token.clone(),
+                "Scheduler",
+                Arc::new(Scheduler::with_registry(registry)),
+            )
+            .with_lifecycle(NativeLifecycle {
+                beforeApplicationShutdown: Some(Arc::new(|instance, _| {
+                    Box::pin(async move {
+                        let scheduler = instance
+                            .downcast::<Scheduler>()
+                            .map_err(|_| "invalid scheduler")?;
+                        scheduler.shutdown().await;
+                        Ok(())
+                    })
+                })),
+                ..Default::default()
+            }),
+            NativeProvider::new(ProviderRegistration::custom(
+                InjectionToken::of::<ScheduleExplorer>(),
+                "ScheduleExplorer",
+                CoreProvider::Factory {
+                    inject: vec![options.clone()],
+                },
+            ))
+            .with_constructor(NativeConstructor::sync(
+                vec![DependencySpec::required(options)],
+                |args| {
+                    let options = args
+                        .into_iter()
+                        .next()
+                        .flatten()
+                        .ok_or("missing schedule options")?
+                        .downcast::<ScheduleModuleOptions>()
+                        .map_err(|_| "invalid schedule options")?;
+                    Ok(Arc::new(ScheduleExplorer::new(*options, Default::default())) as Instance)
+                },
+            )),
+        ];
+        module.exports = vec![registry_token, scheduler_token];
+        module
+    }
+
     pub fn forRoot(options: Option<ScheduleModuleOptionsPatch>) -> DynamicModule {
         let options_with_defaults = ScheduleModuleOptions::merge(options);
         DynamicModule {
@@ -91,7 +208,11 @@ impl ScheduleModule {
         }
     }
 
-    pub fn forRootAsync(options: ScheduleModuleAsyncOptions) -> DynamicModule {
+    pub fn forRootAsync<O: ScheduleRootOptions>(options: O) -> O::Output {
+        options.register()
+    }
+
+    fn legacy_for_root_async(options: ScheduleModuleAsyncOptions) -> DynamicModule {
         DynamicModule {
             global: true,
             module: "ScheduleModule".to_string(),
